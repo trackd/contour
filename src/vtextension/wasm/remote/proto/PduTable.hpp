@@ -87,12 +87,33 @@ using FieldCaps = bool (*)(Pdu const& pdu, uint64_t bodyBytes, PduLimits const& 
 /// What the protocol says about one PDU kind.
 struct PduRow
 {
+    /// @param pduKind The kind described.
+    /// @param channelSet The channels the kind may travel on.
+    /// @param pduDirection The direction in which it travels.
+    /// @param bodySizeCap The largest permitted body.
+    /// @param bodyDecoder The body decoder.
+    /// @param perFieldCaps Optional additional limits for individual fields.
+    constexpr PduRow(PduKind pduKind,
+                     ChannelSet channelSet,
+                     Direction pduDirection,
+                     uint64_t (*bodySizeCap)(PduLimits const&),
+                     std::expected<Pdu, DecodeError> (*bodyDecoder)(std::span<uint8_t const>),
+                     FieldCaps perFieldCaps = nullptr) noexcept:
+        kind { pduKind },
+        channels { channelSet },
+        direction { pduDirection },
+        sizeCap { bodySizeCap },
+        decode { bodyDecoder },
+        fieldCaps { perFieldCaps }
+    {
+    }
+
     PduKind kind;                                                             ///< The kind described.
     ChannelSet channels;                                                      ///< The channels it travels on.
     Direction direction;                                                      ///< The way it travels.
     uint64_t (*sizeCap)(PduLimits const&);                                    ///< Its largest body, in bytes.
     std::expected<Pdu, DecodeError> (*decode)(std::span<uint8_t const> body); ///< Decodes its body.
-    FieldCaps fieldCaps = nullptr; ///< Its fields' own caps; none (null) where the body's cap is all.
+    FieldCaps fieldCaps; ///< Its fields' own caps; none (null) where the body's cap is all.
 };
 
 /// One row per PduKind, in kind order: row `i` describes kind `i + 1`, and decodes Pdu alternative `i`.
@@ -104,130 +125,123 @@ struct PduRow
 /// to a cap of its own too (fieldCaps), checked once the PDU is decoded, and before it is sent
 /// (withinLimits): the room left by one is not another's.
 inline constexpr auto PduTable = std::array {
-    PduRow { .kind = PduKind::Hello,
-             .channels = ChannelSet::Control,
-             .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 16; },
-             .decode = &decodeBody<Hello> },
-    PduRow { .kind = PduKind::CreateRuntime,
-             .channels = ChannelSet::Control,
-             .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return uint64_t { 64 } * 1024; },
-             .decode = &decodeBody<CreateRuntime> },
-    PduRow { .kind = PduKind::RuntimeCreated,
-             .channels = ChannelSet::Control,
-             .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 96; },
-             .decode = &decodeBody<RuntimeCreated> },
-    PduRow { .kind = PduKind::Load,
-             .channels = ChannelSet::Control,
-             .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const& limits) -> uint64_t {
+    PduRow { PduKind::Hello,
+             ChannelSet::Control,
+             Direction::ToParent,
+             [](PduLimits const&) -> uint64_t { return 16; },
+             &decodeBody<Hello> },
+    PduRow { PduKind::CreateRuntime,
+             ChannelSet::Control,
+             Direction::ToHelper,
+             [](PduLimits const&) -> uint64_t { return uint64_t { 64 } * 1024; },
+             &decodeBody<CreateRuntime> },
+    PduRow { PduKind::RuntimeCreated,
+             ChannelSet::Control,
+             Direction::ToParent,
+             [](PduLimits const&) -> uint64_t { return 96; },
+             &decodeBody<RuntimeCreated> },
+    PduRow { PduKind::Load,
+             ChannelSet::Control,
+             Direction::ToHelper,
+             [](PduLimits const& limits) -> uint64_t {
                  return limits.maxModuleBytes + artifactBytesCap(limits) + 64;
              },
-             .decode = &decodeBody<Load>,
+             &decodeBody<Load>,
              // The module, and the artifact beside it, each to its own cap.
-             .fieldCaps =
-                 [](Pdu const& pdu, uint64_t /*bodyBytes*/, PduLimits const& limits) {
-                     auto const& load = std::get<Load>(pdu);
-                     return load.bytes.size() <= limits.maxModuleBytes
-                            && load.artifact.size() <= artifactBytesCap(limits);
-                 } },
+             [](Pdu const& pdu, uint64_t /*bodyBytes*/, PduLimits const& limits) {
+                 auto const& load = std::get<Load>(pdu);
+                 return load.bytes.size() <= limits.maxModuleBytes
+                        && load.artifact.size() <= artifactBytesCap(limits);
+             } },
     // The module's descriptions, and its compiled code beside them, each to its own cap.
-    PduRow { .kind = PduKind::Loaded,
-             .channels = ChannelSet::Control,
-             .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const& limits) -> uint64_t {
+    PduRow { PduKind::Loaded,
+             ChannelSet::Control,
+             Direction::ToParent,
+             [](PduLimits const& limits) -> uint64_t {
                  return descriptionBytesCap(limits) + artifactBytesCap(limits);
              },
-             .decode = &decodeBody<Loaded>,
-             .fieldCaps =
-                 [](Pdu const& pdu, uint64_t bodyBytes, PduLimits const& limits) {
-                     auto const& loaded = std::get<Loaded>(pdu);
-                     return loaded.artifact.size() <= artifactBytesCap(limits)
-                            && bodyBytes - loaded.artifact.size() <= descriptionBytesCap(limits);
-                 } },
-    PduRow { .kind = PduKind::Instantiate,
-             .channels = ChannelSet::Control,
-             .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 64; },
-             .decode = &decodeBody<Instantiate> },
-    PduRow { .kind = PduKind::Instantiated,
-             .channels = ChannelSet::Control,
-             .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const& limits) -> uint64_t { return limits.maxModuleBytes; },
-             .decode = &decodeBody<Instantiated> },
-    PduRow { .kind = PduKind::Release,
-             .channels = ChannelSet::Control,
-             .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 16; },
-             .decode = &decodeBody<Release> },
-    PduRow { .kind = PduKind::Call,
-             .channels = ChannelSet::Lane,
-             .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return callBytesCap() + MaxPreparedBytes; },
-             .decode = &decodeBody<Call>,
+             &decodeBody<Loaded>,
+             [](Pdu const& pdu, uint64_t bodyBytes, PduLimits const& limits) {
+                 auto const& loaded = std::get<Loaded>(pdu);
+                 return loaded.artifact.size() <= artifactBytesCap(limits)
+                        && bodyBytes - loaded.artifact.size() <= descriptionBytesCap(limits);
+             } },
+    PduRow { PduKind::Instantiate,
+             ChannelSet::Control,
+             Direction::ToHelper,
+             [](PduLimits const&) -> uint64_t { return 64; },
+             &decodeBody<Instantiate> },
+    PduRow { PduKind::Instantiated,
+             ChannelSet::Control,
+             Direction::ToParent,
+             [](PduLimits const& limits) -> uint64_t { return limits.maxModuleBytes; },
+             &decodeBody<Instantiated> },
+    PduRow { PduKind::Release,
+             ChannelSet::Control,
+             Direction::ToHelper,
+             [](PduLimits const&) -> uint64_t { return 16; },
+             &decodeBody<Release> },
+    PduRow { PduKind::Call,
+             ChannelSet::Lane,
+             Direction::ToHelper,
+             [](PduLimits const&) -> uint64_t { return callBytesCap() + MaxPreparedBytes; },
+             &decodeBody<Call>,
              // The prepared results' blocks, together, and the bytes it asks to be copied out, each to its
              // own cap.
-             .fieldCaps =
-                 [](Pdu const& pdu, uint64_t /*bodyBytes*/, PduLimits const& limits) {
-                     auto const& call = std::get<Call>(pdu);
-                     return preparedBytesOf(call) <= MaxPreparedBytes
-                            && call.maxBytes <= limits.maxMemoryBytes;
-                 } },
-    PduRow { .kind = PduKind::CallHost,
-             .channels = ChannelSet::Lane,
-             .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const&) -> uint64_t {
-                 return 16 + (5 * MaxHostParameters) + MaxVarint64Bytes;
-             },
-             .decode = &decodeBody<CallHost> },
-    PduRow { .kind = PduKind::HostResult,
-             .channels = ChannelSet::Lane,
-             .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 8; },
-             .decode = &decodeBody<HostResult> },
-    PduRow { .kind = PduKind::CallResult,
-             .channels = ChannelSet::Lane,
-             .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const& limits) -> uint64_t {
+             [](Pdu const& pdu, uint64_t /*bodyBytes*/, PduLimits const& limits) {
+                 auto const& call = std::get<Call>(pdu);
+                 return preparedBytesOf(call) <= MaxPreparedBytes && call.maxBytes <= limits.maxMemoryBytes;
+             } },
+    PduRow { PduKind::CallHost,
+             ChannelSet::Lane,
+             Direction::ToParent,
+             [](PduLimits const&) -> uint64_t { return 16 + (5 * MaxHostParameters) + MaxVarint64Bytes; },
+             &decodeBody<CallHost> },
+    PduRow { PduKind::HostResult,
+             ChannelSet::Lane,
+             Direction::ToHelper,
+             [](PduLimits const&) -> uint64_t { return 8; },
+             &decodeBody<HostResult> },
+    PduRow { PduKind::CallResult,
+             ChannelSet::Lane,
+             Direction::ToParent,
+             [](PduLimits const& limits) -> uint64_t {
                  return callResultBytesCap() + MaxVarint64Bytes + limits.maxMemoryBytes;
              },
-             .decode = &decodeBody<CallResult>,
+             &decodeBody<CallResult>,
              // The bytes it copied out, and the rest beside them, each to its own cap.
-             .fieldCaps =
-                 [](Pdu const& pdu, uint64_t bodyBytes, PduLimits const& limits) {
-                     auto const& result = std::get<CallResult>(pdu);
-                     return result.bytes.size() <= limits.maxMemoryBytes
-                            && bodyBytes - result.bytes.size() <= callResultBytesCap() + MaxVarint64Bytes;
-                 } },
-    PduRow { .kind = PduKind::MemoryRead,
-             .channels = ChannelSet::Lane,
-             .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 32; },
-             .decode = &decodeBody<MemoryRead> },
-    PduRow { .kind = PduKind::MemoryData,
-             .channels = ChannelSet::Lane,
-             .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const& limits) -> uint64_t { return limits.maxMemoryBytes + 16; },
-             .decode = &decodeBody<MemoryData> },
-    PduRow { .kind = PduKind::MemoryWrite,
-             .channels = ChannelSet::Lane,
-             .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const& limits) -> uint64_t { return limits.maxMemoryBytes + 32; },
-             .decode = &decodeBody<MemoryWrite> },
+             [](Pdu const& pdu, uint64_t bodyBytes, PduLimits const& limits) {
+                 auto const& result = std::get<CallResult>(pdu);
+                 return result.bytes.size() <= limits.maxMemoryBytes
+                        && bodyBytes - result.bytes.size() <= callResultBytesCap() + MaxVarint64Bytes;
+             } },
+    PduRow { PduKind::MemoryRead,
+             ChannelSet::Lane,
+             Direction::ToHelper,
+             [](PduLimits const&) -> uint64_t { return 32; },
+             &decodeBody<MemoryRead> },
+    PduRow { PduKind::MemoryData,
+             ChannelSet::Lane,
+             Direction::ToParent,
+             [](PduLimits const& limits) -> uint64_t { return limits.maxMemoryBytes + 16; },
+             &decodeBody<MemoryData> },
+    PduRow { PduKind::MemoryWrite,
+             ChannelSet::Lane,
+             Direction::ToHelper,
+             [](PduLimits const& limits) -> uint64_t { return limits.maxMemoryBytes + 32; },
+             &decodeBody<MemoryWrite> },
     // Memory grows during a lane's call, and during instantiation, in a start function, on the control
     // channel; it is answered on the channel the Grow arrived on.
-    PduRow { .kind = PduKind::Grow,
-             .channels = ChannelSet::Either,
-             .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 16; },
-             .decode = &decodeBody<Grow> },
-    PduRow { .kind = PduKind::Grown,
-             .channels = ChannelSet::Either,
-             .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 8; },
-             .decode = &decodeBody<Grown> },
+    PduRow { PduKind::Grow,
+             ChannelSet::Either,
+             Direction::ToParent,
+             [](PduLimits const&) -> uint64_t { return 16; },
+             &decodeBody<Grow> },
+    PduRow { PduKind::Grown,
+             ChannelSet::Either,
+             Direction::ToHelper,
+             [](PduLimits const&) -> uint64_t { return 8; },
+             &decodeBody<Grown> },
 };
 
 /// @return Whether a PDU of @p row's kind may travel on @p channel.
@@ -253,7 +267,7 @@ static_assert(PduTable.size() == std::variant_size_v<Pdu>, "one PduTable row per
 
 static_assert(
     []<std::size_t... Index>(std::index_sequence<Index...>) {
-        return ((std::to_underlying(PduTable[Index].kind) == Index + 1
+        return ((std::to_underlying(PduTable[Index].kind) == Index + 1 && PduTable[Index].sizeCap != nullptr
                  && PduTable[Index].decode == &decodeBody<std::variant_alternative_t<Index, Pdu>>)
                 && ...);
     }(std::make_index_sequence<PduTable.size()> {}),

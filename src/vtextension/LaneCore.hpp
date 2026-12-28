@@ -93,7 +93,9 @@ class FaultLedger
 template <typename Derived>
 class LaneCore: public std::enable_shared_from_this<Derived>
 {
-  public:
+    friend Derived;
+
+  private:
     /// @param scheduler Where the runner runs and waits; must outlive the core.
     /// @param limits The fault policy.
     LaneCore(IExtensionScheduler& scheduler, ExtensionLimits const& limits):
@@ -101,6 +103,7 @@ class LaneCore: public std::enable_shared_from_this<Derived>
     {
     }
 
+  public:
     LaneCore(LaneCore const&) = delete;
     LaneCore(LaneCore&&) = delete;
     LaneCore& operator=(LaneCore const&) = delete;

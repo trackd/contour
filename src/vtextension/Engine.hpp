@@ -143,7 +143,7 @@ class Engine: public std::enable_shared_from_this<Engine>, public IDeadlineWatch
         TimePoint expiry; ///< When the watchdog next looks: the earliest the budget could be spent.
         TimePoint armed;  ///< When it was armed: what a thread without a readable clock spends from.
         TimePoint latest; ///< When the instance is interrupted however little CPU time it spent.
-        std::chrono::nanoseconds budget;      ///< The CPU time it may spend.
+        std::chrono::nanoseconds budget {};   ///< The CPU time it may spend.
         std::optional<ThreadCpuId> thread;    ///< The guarded thread's clock, if it can be read.
         std::chrono::nanoseconds cpuAtArm {}; ///< That clock's reading when the deadline was armed.
         /// The longest the watchdog sleeps between two looks: the time left, for a continuous clock.

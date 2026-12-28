@@ -2395,11 +2395,12 @@ namespace
         /// @return The resolver of `--daemon NAME` and `--daemon ssh://...`.
         [[nodiscard]] vthost::client::SavedHostResolver savedHostResolver()
         {
+            auto const probe = std::make_shared<vthost::SshVersionProbe>();
             return makeSavedHostResolver(
                 [](std::string_view nameOrUrl) { return config::resolveHost(std::string {}, nameOrUrl); },
                 fileSystem,
                 spawner,
-                SshPrompting { .broker = nullptr, .probe = std::make_shared<vthost::SshVersionProbe>() },
+                SshPrompting { .broker = nullptr, .probe = probe },
                 TlsTrust { .knownDaemons = &knownDaemons,
                            .pinPrompt = pinPrompt,
                            .daemonFingerprint = {},

@@ -113,14 +113,14 @@ TEST_CASE("an ssh host with a prompt broker has no outer attach timeout", "[cont
         .profile = {}
     };
 
-    auto const transport =
-        makeHostTransport("home",
-                          host,
-                          fileSystem,
-                          nullSpawner(),
-                          contour::cli::SshPrompting { .broker = std::make_shared<NullAskpassBroker>(),
-                                                       .probe = std::make_shared<vthost::SshVersionProbe>() },
-                          contour::cli::TlsTrust {});
+    auto const probe = std::make_shared<vthost::SshVersionProbe>();
+    auto const transport = makeHostTransport(
+        "home",
+        host,
+        fileSystem,
+        nullSpawner(),
+        contour::cli::SshPrompting { .broker = std::make_shared<NullAskpassBroker>(), .probe = probe },
+        contour::cli::TlsTrust {});
     REQUIRE(transport.has_value());
     // The transport's own deadline pauses for prompts and is the only clock: no outer timeout to speak of.
     CHECK_FALSE(transport->attach.connect.has_value());

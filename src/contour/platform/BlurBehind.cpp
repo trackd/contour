@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <expected>
 #include <map>
 #include <memory>
@@ -223,52 +224,43 @@ void setBlurBehind(QWindow* window, BlurBehindWish blur, QRegion const& region)
             return;
 
         // 2. Fallback to undocumented SetWindowCompositionAttribute (Windows 10)
-        const HINSTANCE hModule = LoadLibrary(TEXT("user32.dll"));
-        if (hModule)
+        auto const module = LoadLibrary(TEXT("user32.dll"));
+        if (module)
         {
-            enum WindowCompositionAttribute : int
+            // These values and 32-bit fields are part of the Windows composition ABI.
+            constexpr auto AccentPolicyAttribute = std::int32_t { 19 };
+            constexpr auto AccentDisabled = std::int32_t { 0 };
+            constexpr auto AccentAcrylicBlurBehind = std::int32_t { 4 };
+            struct AccentPolicy
             {
-                // ...
-                WCA_ACCENT_POLICY = 19,
-                // ...
+                std::int32_t accentState;
+                UINT flags;
+                COLORREF color;
+                LONG animationId;
             };
-            enum AcceptState : int
+            struct WindowCompositionAttributeData
             {
-                ACCENT_DISABLED = 0,
-                ACCENT_ENABLE_GRADIENT = 1,
-                ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
-                ACCENT_ENABLE_BLURBEHIND = 3,
-                ACCENT_ENABLE_ACRYLICBLURBEHIND = 4,
-                ACCENT_ENABLE_HOSTBACKDROP = 5,
+                std::int32_t attribute;
+                void const* data;
+                ULONG dataSize;
             };
-            struct ACCENTPOLICY
-            {
-                AcceptState nAccentState;
-                UINT nFlags;
-                COLORREF nColor;
-                LONG nAnimationId;
-            };
-            struct WINCOMPATTRDATA
-            {
-                WindowCompositionAttribute nAttribute;
-                void const* pData;
-                ULONG ulDataSize;
-            };
-            typedef BOOL(WINAPI * pSetWindowCompositionAttribute)(HWND, WINCOMPATTRDATA const*);
-            pSetWindowCompositionAttribute const SetWindowCompositionAttribute =
-                (pSetWindowCompositionAttribute) GetProcAddress(hModule, "SetWindowCompositionAttribute");
-            if (SetWindowCompositionAttribute)
+            static_assert(sizeof(AccentPolicy) == 16);
+            static_assert(sizeof(WindowCompositionAttributeData) == (sizeof(void*) == 8 ? 24 : 12));
+            using SetWindowCompositionAttribute = BOOL(WINAPI*)(HWND, WindowCompositionAttributeData const*);
+            auto const setWindowCompositionAttribute = reinterpret_cast<SetWindowCompositionAttribute>(
+                GetProcAddress(module, "SetWindowCompositionAttribute"));
+            if (setWindowCompositionAttribute)
             {
                 // Use a dark semi-transparent tint (0x99000000) for Acrylic to be visible.
-                auto const policy = enable
-                                        ? ACCENTPOLICY { ACCENT_ENABLE_ACRYLICBLURBEHIND, 0, 0x99000000, 0 }
-                                        : ACCENTPOLICY { ACCENT_DISABLED, 0, 0, 0 };
-                auto const data = WINCOMPATTRDATA { WCA_ACCENT_POLICY, &policy, sizeof(ACCENTPOLICY) };
-                BOOL rs = SetWindowCompositionAttribute(hwnd, &data);
-                if (!rs)
-                    qDebug() << "SetWindowCompositionAttribute" << rs;
+                auto const policy = enable ? AccentPolicy { AccentAcrylicBlurBehind, 0, 0x99000000, 0 }
+                                           : AccentPolicy { AccentDisabled, 0, 0, 0 };
+                auto const data =
+                    WindowCompositionAttributeData { AccentPolicyAttribute, &policy, sizeof(AccentPolicy) };
+                auto const result = setWindowCompositionAttribute(hwnd, &data);
+                if (!result)
+                    qDebug() << "SetWindowCompositionAttribute" << result;
             }
-            FreeLibrary(hModule);
+            FreeLibrary(module);
         }
     }
 #endif // }}}

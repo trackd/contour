@@ -140,7 +140,7 @@ inline constexpr auto TerminalLaunchSlots = TrampolineSlots {}
 
 /// The number of slots in TerminalLaunchSlots.
 inline constexpr std::size_t TerminalLaunchSlotCount = 5;
-static_assert(static_cast<std::size_t>(std::popcount(TerminalLaunchSlots.raw())) == TerminalLaunchSlotCount);
+static_assert(std::cmp_equal(std::popcount(TerminalLaunchSlots.raw()), TerminalLaunchSlotCount));
 
 /// How a program on a terminal is started: a session's shell, the tmux control client.
 struct TerminalLaunch

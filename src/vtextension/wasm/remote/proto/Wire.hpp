@@ -179,8 +179,10 @@ class Reader
         auto const lastByteBits = valueBits - (7 * static_cast<unsigned>(maxBytes - 1));
         auto const lastByteLimit = static_cast<uint8_t>((1U << lastByteBits) - 1);
         auto value = uint64_t { 0 };
-        for (auto const index: std::views::iota(std::size_t { 0 }, maxBytes))
+        for (auto const index: std::views::iota(std::size_t { 0 }, MaxVarint64Bytes))
         {
+            if (index == maxBytes)
+                break;
             auto const next = u8();
             if (!next)
                 return std::unexpected(next.error());

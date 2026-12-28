@@ -498,10 +498,12 @@ if(CONTOUR_EXTENSIONS)
         # flag against it; the third patch rewrites each as a /* */ comment, which ends before the backslash
         # could join anything. Every build applies it, whichever compiler it uses: cl reads the rewritten
         # comments as it read the old ones, and the file is compiled on Windows only.
+        # WAMR's GCC-only indirect-branch flag is not accepted by cl; keep it for GCC builds.
         set(_wamr_patches
             "${CMAKE_CURRENT_LIST_DIR}/patches/wamr-unlink-exec-env-under-cluster-lock.patch"
             "${CMAKE_CURRENT_LIST_DIR}/patches/wamr-map-jit-only-for-executable-memory.patch"
-            "${CMAKE_CURRENT_LIST_DIR}/patches/wamr-win-file-block-comments.patch")
+            "${CMAKE_CURRENT_LIST_DIR}/patches/wamr-win-file-block-comments.patch"
+            "${CMAKE_CURRENT_LIST_DIR}/patches/wamr-msvc-indirect-branch-flag.patch")
         # git applies each (cmake/ApplyPatchOnce.cmake), one command after another; CPM, which clones WAMR,
         # needs git already.
         find_package(Git REQUIRED)

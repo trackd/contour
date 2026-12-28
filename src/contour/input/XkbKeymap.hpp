@@ -34,9 +34,9 @@ class XkbKeymap
 /// One key of a fixed keymap.
 struct FixedXkbKey
 {
-    uint32_t keycode;                         ///< The XKB keycode.
-    uint32_t group;                           ///< The group (layout index) the row is for.
-    uint32_t keysym;                          ///< What the key types at that group and level.
+    uint32_t keycode = 0;                     ///< The XKB keycode.
+    uint32_t group = 0;                       ///< The group (layout index) the row is for.
+    uint32_t keysym = 0;                      ///< What the key types at that group and level.
     ShiftLevel level = ShiftLevel::Unshifted; ///< The shift level the row is for.
 };
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-#include <contour/config/Config.hpp>
+#include <contour/config/ConfigFwd.hpp>
 
 #include <filesystem>
 #include <optional>
@@ -15,6 +15,9 @@
 
 namespace contour::config
 {
+
+struct DaemonExtensionConfig;
+struct ExtensionConfig;
 
 /// @param permission What the configuration says about an extension's `run_command`.
 /// @return The same, as the extension runtime takes it.

@@ -31,7 +31,7 @@ using vtbackend::Modifiers;
 namespace
 {
 
-auto const UnboundChord =
+constexpr auto UnboundChord =
     HotkeyChord { .modifiers = Modifiers { Modifier::Control, Modifier::Alt, Modifier::Shift },
                   .key = Key::F19 };
 
@@ -70,8 +70,9 @@ TEST_CASE("Win32GlobalHotkey calls back when WM_HOTKEY arrives", "[native][win32
         SKIP("Requires the native Windows platform.");
     auto hotkey = Win32GlobalHotkey {};
     auto presses = 0;
-    REQUIRE(
-        hotkey.registerHotkey(UnboundChord, [&presses](std::string const&) { ++presses; }, {}).has_value());
+    auto const registered =
+        hotkey.registerHotkey(UnboundChord, [&presses](std::string const&) { ++presses; }, {});
+    REQUIRE(registered.has_value());
 
     deliverHotkey(hotkey.registeredId() + 1000); // another hot key's id
     CHECK(presses == 0);

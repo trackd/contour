@@ -105,7 +105,6 @@ using vtextension::wasm::remote::HostRefusal;
 using vtextension::wasm::remote::HostRefusalLog;
 using vtextension::wasm::remote::HostStep;
 using vtextension::wasm::remote::IHostConnector;
-using vtextension::wasm::remote::IHostHandle;
 using vtextension::wasm::remote::LaneArming;
 using vtextension::wasm::remote::LanePlace;
 using vtextension::wasm::remote::LaneWatch;
@@ -123,7 +122,6 @@ using vtextension::wasm::remote::transport::PduStream;
 using vtextension::wasm::testing::makeHostedEngine;
 
 namespace proto = vtextension::wasm::remote::proto;
-namespace transport = vtextension::wasm::remote::transport;
 namespace contract = vtextension::wasm::testing::contract;
 
 namespace

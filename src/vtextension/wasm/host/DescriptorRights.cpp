@@ -36,16 +36,16 @@ namespace
 
     /// Every role, at its enumerator's index.
     constexpr auto RoleRightsTable = std::array {
-        DescriptorRoleRights { .role = DescriptorRole::Control, .rights = ControlRights },
-        DescriptorRoleRights { .role = DescriptorRole::Lane, .rights = LaneRights },
-        DescriptorRoleRights { .role = DescriptorRole::Page, .rights = PageRights },
-        DescriptorRoleRights { .role = DescriptorRole::Wake, .rights = WakeRights },
-        DescriptorRoleRights { .role = DescriptorRole::StandardError, .rights = StandardErrorRights },
-        DescriptorRoleRights { .role = DescriptorRole::EngineDevice, .rights = EngineDeviceRights },
-        DescriptorRoleRights { .role = DescriptorRole::IdleStream, .rights = IdleStreamRights },
-        DescriptorRoleRights { .role = DescriptorRole::StopReceiver, .rights = StopReceiverRights },
-        DescriptorRoleRights { .role = DescriptorRole::StopSender, .rights = StopSenderRights },
-        DescriptorRoleRights { .role = DescriptorRole::StopEvent, .rights = StopEventRights },
+        DescriptorRoleRights { DescriptorRole::Control, ControlRights },
+        DescriptorRoleRights { DescriptorRole::Lane, LaneRights },
+        DescriptorRoleRights { DescriptorRole::Page, PageRights },
+        DescriptorRoleRights { DescriptorRole::Wake, WakeRights },
+        DescriptorRoleRights { DescriptorRole::StandardError, StandardErrorRights },
+        DescriptorRoleRights { DescriptorRole::EngineDevice, EngineDeviceRights },
+        DescriptorRoleRights { DescriptorRole::IdleStream, IdleStreamRights },
+        DescriptorRoleRights { DescriptorRole::StopReceiver, StopReceiverRights },
+        DescriptorRoleRights { DescriptorRole::StopSender, StopSenderRights },
+        DescriptorRoleRights { DescriptorRole::StopEvent, StopEventRights },
     };
 
     static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, RoleRightsTable.size()),

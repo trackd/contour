@@ -23,9 +23,12 @@
 TEST_CASE("an unattended terminal gets no pin prompt", "[contour][cli][pin]")
 {
     auto out = std::ostringstream {};
-    CHECK(contour::cli::makeTerminalPinPrompt(contour::cli::TerminalAttendance::Unattended, 0, out)
+    CHECK(contour::cli::makeTerminalPinPrompt(
+              contour::cli::TerminalAttendance::Unattended, core::platform::NativeHandle {}, out)
           == nullptr);
-    CHECK(contour::cli::makeTerminalPinPrompt(contour::cli::TerminalAttendance::Attended, 0, out) != nullptr);
+    CHECK(contour::cli::makeTerminalPinPrompt(
+              contour::cli::TerminalAttendance::Attended, core::platform::NativeHandle {}, out)
+          != nullptr);
 }
 
 #ifndef _WIN32

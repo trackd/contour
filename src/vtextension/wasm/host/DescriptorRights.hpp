@@ -47,6 +47,14 @@ enum class DescriptorRight : uint8_t
 /// The rights of one role.
 struct DescriptorRoleRights
 {
+    /// @param descriptorRole The role.
+    /// @param descriptorRights The non-empty rights of that role.
+    constexpr DescriptorRoleRights(DescriptorRole descriptorRole,
+                                   std::span<DescriptorRight const> descriptorRights) noexcept:
+        role { descriptorRole }, rights { descriptorRights }
+    {
+    }
+
     DescriptorRole role;                     ///< The role.
     std::span<DescriptorRight const> rights; ///< What a descriptor of it may be used for; never empty.
 };
