@@ -49,6 +49,9 @@ env:
   # Set at workflow level so it covers every job here that runs `ctest` -- the Linux matrix and
   # packaging jobs and the Windows and macOS jobs, all through `ctest -j`.
   CHECK_WORKFLOWS_REQUIRE_TOOL: 1
+  # Nobody can close a dialog here: a contour.exe that crashes or fails an assertion says so on stderr and
+  # ends, instead of leaving it to Windows (src/contour/platform/UnattendedRun.hpp).
+  CONTOUR_UNATTENDED: 1
   # The LLVM/Clang toolchain version used across this workflow (clang-format, clang-tidy and the Clang
   # build matrix). clang-tidy.yml holds the one other copy; scripts/check-workflows.py fails when the
   # two differ, so an upgrade bumps both.

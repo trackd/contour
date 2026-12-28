@@ -108,6 +108,8 @@ Keeping a `wineserver -p` running in that prefix makes each start take milliseco
   A hung test is attached to with `winedbg <wine pid>` (`info process` lists them), then `bt all`.
 - The test binaries' own `CONTOUR_TEST_TRACE=1` prints each case and section as it starts, which locates a
   hang without a debugger.
+- `CONTOUR_UNATTENDED=1` makes `contour.exe` report a crash or a failed assertion on stderr and end, instead of
+  leaving it to Windows' own reporting, which a script would wait on. The test binaries always do.
 
 ## Running contour.exe under wine
 

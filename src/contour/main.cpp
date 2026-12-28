@@ -41,6 +41,7 @@
 
 #ifdef _WIN32
     #include <contour/platform/ConsoleAttach.hpp>
+    #include <contour/platform/UnattendedRun.hpp>
 
     #include <core/WideString.hpp>
 
@@ -292,21 +293,24 @@ int main(int argc, char const* argv[])
     }
 
     tryAttachConsole();
+#endif
 
-    // Route CRT assert/abort/crash reporting to stderr instead of a modal dialog when no debugger is
-    // attached (CI, scripted GUI/verification runs), so an assertion can never block a headless run.
-    // Under an attached debugger the dialogs and debug breaks are kept so interactive debugging works.
-    if (!IsDebuggerPresent())
+    // This is the process's composition root, and the environment is the one ambient resource
+    // everything below reads: the app takes it here, once, and hands it on to what it builds.
+    auto& environment = core::defaultEnvironment();
+
+#ifdef _WIN32
+    // An unattended run (CI, scripted verification) reports a failed assertion or a crash to stderr, as
+    // nobody is there to close a dialog. Any other run keeps Windows' own reporting: a user's crash must
+    // leave a trace, and the programs in their shells inherit this process's error mode. So does one under a
+    // debugger, whose debug breaks interactive debugging needs.
+    if (contour::platform::isUnattendedRun(environment) && !IsDebuggerPresent())
         core::testing::suppressWindowsDialogs();
 #endif
 
     // Before anything opens a file: each font shaper holds its fonts open. @see OpenFileLimit.hpp.
     if (auto const raised = contour::platform::raiseOpenFileLimit(); !raised)
         printNotes(std::span(&raised.error(), 1));
-
-    // This is the process's composition root, and the environment is the one ambient resource
-    // everything below reads: the app takes it here, once, and hands it on to what it builds.
-    auto& environment = core::defaultEnvironment();
 
     // ssh runs this program as its SSH_ASKPASS helper with the prompt as the only argument, which no verb
     // parser may see, and the helper needs none of the application: answer, and be done.

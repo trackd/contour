@@ -954,8 +954,8 @@ target_link_libraries(contour_core
     contour_local_file
     vtworkspace
     # remote/ runs the daemon client on core-cpp's event loop, session/ writes command output through
-    # core::platform's filesystem, and main.cpp suppresses the Windows error dialogs through
-    # core::testing, as the test binaries do.
+    # core::platform's filesystem, and main.cpp suppresses the Windows error dialogs of an
+    # unattended run through core::testing, as the test binaries always do.
     core::async
     core::base
     core::cli
@@ -1680,7 +1680,7 @@ if(CONTOUR_FRONTEND_GUI)
                         -File ${CMAKE_CURRENT_SOURCE_DIR}/test/e2e/daemon-live-upgrade.ps1 $<TARGET_FILE:contour>)
             set_tests_properties(contour_e2e_daemon_live_upgrade
                 PROPERTIES
-                    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+                    ENVIRONMENT "QT_QPA_PLATFORM=offscreen;CONTOUR_UNATTENDED=1"
                     TIMEOUT 180
                     RUN_SERIAL TRUE
                     LABELS "e2e;daemon")
@@ -1806,6 +1806,7 @@ if(CONTOUR_TESTING)
         session/EndReason_test.cpp
         platform/CaptionHitTest_test.cpp
         platform/ConsoleAttach_test.cpp
+        platform/UnattendedRun_test.cpp
         platform/ApplicationRestart_test.cpp
         platform/SystemBackdrop_test.cpp
         platform/FinishNotification_test.cpp
@@ -1929,7 +1930,7 @@ if(CONTOUR_TESTING)
     # for it, so it runs offscreen.
     if(TARGET contour)
         set_property(TEST contour_test APPEND PROPERTY ENVIRONMENT
-                     "CONTOUR_BINARY=$<TARGET_FILE:contour>" "QT_QPA_PLATFORM=offscreen")
+                     "CONTOUR_BINARY=$<TARGET_FILE:contour>" "QT_QPA_PLATFORM=offscreen" "CONTOUR_UNATTENDED=1")
     endif()
 endif()
 # }}}
@@ -1947,7 +1948,8 @@ if(CONTOUR_TESTING)
     # The verdict is MARKER, not the exit code: `cmake -P` returns 0 even after message(FATAL_ERROR)
     # before CMake 3.31, so a failing assertion would otherwise pass silently. CONTOUR_BINARY is
     # passed for every such test, and QT_QPA_PLATFORM=offscreen set for every one: in a GUI build
-    # these run the Qt-linked binary, and a CI runner has no display for it to fall back on.
+    # these run the Qt-linked binary, and a CI runner has no display for it to fall back on. So is
+    # CONTOUR_UNATTENDED: a crash must fail the test rather than wait in a Windows dialog.
     #
     # NAME   Test name, also naming test/e2e/<NAME>.cmake's sibling script via SCRIPT.
     # SCRIPT The script under test/e2e/ to run.
@@ -1963,7 +1965,7 @@ if(CONTOUR_TESTING)
         set_tests_properties(${E2E_NAME} PROPERTIES
             TIMEOUT 60
             LABELS e2e
-            ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;CONTOUR_UNATTENDED=1"
             PASS_REGULAR_EXPRESSION "${E2E_MARKER}")
     endfunction()
 
@@ -2081,7 +2083,8 @@ if(CONTOUR_TESTING)
                 CONTOUR_BINARY="$<TARGET_FILE:contour>")
             add_dependencies(contour_restart_manager_test contour)
             add_test(NAME contour_e2e_restart_manager COMMAND contour_restart_manager_test)
-            set_tests_properties(contour_e2e_restart_manager PROPERTIES LABELS e2e RUN_SERIAL TRUE TIMEOUT 120)
+            set_tests_properties(contour_e2e_restart_manager PROPERTIES
+                LABELS e2e RUN_SERIAL TRUE TIMEOUT 120 ENVIRONMENT "CONTOUR_UNATTENDED=1")
         endif()
 
         # The Windows installers' scope table: each row's upgrade code, package file and extra source, and
