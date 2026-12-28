@@ -40,9 +40,12 @@
 #include <cstdint>
 #include <format>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using namespace contour::display;
@@ -64,6 +67,31 @@ struct OffscreenRhi
     std::unique_ptr<QRhi> rhi;
 
     [[nodiscard]] bool valid() const noexcept { return rhi != nullptr; }
+
+    /// Takes the OpenGL context's surface away, so that the RHI refuses every resource from now on. This is
+    /// how a GPU lost while the window was minimized looks to the renderer until Qt presents a frame.
+    /// @return Whether the platform refuses resources without a surface; some keep the context usable.
+    [[nodiscard]] bool loseDevice() const
+    {
+        context->doneCurrent();
+        surface->destroy();
+        return !rhi->makeThreadLocalNativeContextCurrent();
+    }
+
+    /// Undoes loseDevice().
+    /// @return Whether the RHI is usable again.
+    [[nodiscard]] bool restoreDevice() const
+    {
+        surface->create();
+        return rhi->makeThreadLocalNativeContextCurrent();
+    }
+
+    /// @return Whether loseDevice() works on this platform and can be undone; the device is left working.
+    [[nodiscard]] bool canLoseDevice() const
+    {
+        auto const lost = loseDevice();
+        return restoreDevice() && lost;
+    }
 };
 
 /// Attempts to build an offscreen GLES2/OpenGL QRhi, which needs a current context on a fallback surface.
@@ -311,19 +339,242 @@ TEST_CASE("RHI renderer: resources a lost device refuses leave the renderer unre
     auto renderer = RhiRenderer(ImageSize { Width(W), Height(H) }, ImageSize { Width(4), Height(4) });
     renderer.initialize();
 
-    env.context->doneCurrent();
-    env.surface->destroy();
-    if (rhi->makeThreadLocalNativeContextCurrent())
+    if (!env.loseDevice())
         SKIP("this platform keeps the context usable without its surface");
 
     renderer.createPipelines(rhi, target.rpDesc.get());
     CHECK_FALSE(renderer.pipelinesReady());
 
     // The device is back: the very same renderer builds what it was refused.
-    env.surface->create();
-    REQUIRE(rhi->makeThreadLocalNativeContextCurrent());
+    REQUIRE(env.restoreDevice());
     renderer.createPipelines(rhi, target.rpDesc.get());
     CHECK(renderer.pipelinesReady());
+}
+
+namespace
+{
+
+/// Edge length of the atlas the tile cases configure. A power of two, as RhiRenderer requires.
+constexpr int AtlasExtent = 16;
+
+/// @param tileExtent Edge length of its tiles.
+/// @return An atlas of AtlasExtent.
+[[nodiscard]] vtrasterizer::atlas::ConfigureAtlas testAtlas(int tileExtent)
+{
+    using namespace vtrasterizer;
+    return { .size = ImageSize { Width(AtlasExtent), Height(AtlasExtent) },
+             .properties = { .format = atlas::Format::RGBA,
+                             .tileSize = ImageSize { Width(tileExtent), Height(tileExtent) },
+                             .hashCount = crispy::StrongHashtableSize { 4 },
+                             .tileCount = crispy::LRUCapacity { 4 },
+                             .directMappingCount = 0 } };
+}
+
+/// @param tileExtent Edge length of the tile.
+/// @param bitmap     Its RGBA texels.
+/// @return The upload of that tile to the atlas' first slot.
+[[nodiscard]] vtrasterizer::atlas::UploadTile firstSlotUpload(int tileExtent,
+                                                              vtrasterizer::atlas::Buffer bitmap)
+{
+    using namespace vtrasterizer;
+    return { .location = { atlas::TileLocation::X { 0 }, atlas::TileLocation::Y { 0 } },
+             .bitmapSize = ImageSize { Width(tileExtent), Height(tileExtent) },
+             .bitmapFormat = atlas::Format::RGBA,
+             .bitmap = std::move(bitmap),
+             .rowAlignment = 1 };
+}
+
+/// Queues the draw of the atlas' first slot at the item's top-left corner.
+/// @param renderer   The renderer under test.
+/// @param tileExtent Edge length of the tile.
+void renderFirstSlot(RhiRenderer& renderer, int tileExtent)
+{
+    using namespace vtrasterizer;
+    auto const normalizedExtent = static_cast<float>(tileExtent) / AtlasExtent;
+    renderer.renderTile(atlas::RenderTile {
+        .x = atlas::RenderTile::X { 0 }, // item-local: the pane's own left edge
+        .y = atlas::RenderTile::Y { 0 },
+        .bitmapSize = ImageSize { Width(tileExtent), Height(tileExtent) },
+        .targetSize = ImageSize { Width(tileExtent), Height(tileExtent) },
+        .color = { 1.0f, 1.0f, 1.0f, 1.0f },
+        .tileLocation = { atlas::TileLocation::X { 0 }, atlas::TileLocation::Y { 0 } },
+        .normalizedLocation = { .x = 0.0f, .y = 0.0f, .width = normalizedExtent, .height = normalizedExtent },
+        .fragmentShaderSelector = FRAGMENT_SELECTOR_IMAGE_BGRA });
+}
+
+/// Edge length of the glyph tile, and of the frame, the device-loss cases draw.
+constexpr int LossTileExtent = 4;
+
+/// @param color What every texel of the tile is filled with.
+/// @return The upload of a LossTileExtent tile.
+[[nodiscard]] vtrasterizer::atlas::UploadTile solidTile(RGBAColor color)
+{
+    auto bitmap = vtrasterizer::atlas::Buffer {};
+    for ([[maybe_unused]] auto const texel: std::views::iota(0, LossTileExtent * LossTileExtent))
+        bitmap.insert(bitmap.end(), { color.red(), color.green(), color.blue(), color.alpha() });
+    return firstSlotUpload(LossTileExtent, std::move(bitmap));
+}
+
+/// Renders one frame and captures it.
+/// @param rhi      The device, working when this is called.
+/// @param target   The frame's render target.
+/// @param renderer The renderer under test.
+/// @param stage    Queues the frame's content and flushes it; may lose the device, but must restore it.
+/// @return The frame's top-left pixel; nothing if no frame could be captured.
+template <typename Stage>
+[[nodiscard]] std::optional<RGBAColor> firstPixelOfFrame(QRhi* rhi,
+                                                         TextureTarget const& target,
+                                                         RhiRenderer& renderer,
+                                                         Stage const& stage)
+{
+    QRhiCommandBuffer* cb = nullptr;
+    if (rhi->beginOffscreenFrame(&cb) != QRhi::FrameOpSuccess)
+        return std::nullopt;
+
+    auto pixel = std::optional<RGBAColor> {};
+    renderer.beginFrame(rhi, cb, target.renderTarget.get());
+    stage();
+    renderer.scheduleScreenshot([&](std::vector<uint8_t> const& rgba, ImageSize size) {
+        if (!rgba.empty())
+            pixel = pixelAt(rgba, unbox<int>(size.width), 0, 0);
+    });
+    renderer.recordScreenshotPass(rhi, cb);
+    rhi->endOffscreenFrame();
+    renderer.deliverScreenshot();
+    return pixel;
+}
+
+} // namespace
+
+TEST_CASE("RHI renderer: a frame whose vertex buffer is refused draws nothing, and the next one draws",
+          "[screenshot][rhi][deviceloss]")
+{
+    // The crash itself: the pipelines are there from before the loss, and the vertex buffer is the first
+    // resource the frame asks for. Queueing the upload into a buffer that was never created is what wrote
+    // through a null pointer on Direct3D 11; on OpenGL it is drawing from the dead buffer that crashes.
+    auto env = makeOffscreenGlRhi();
+    if (!env.valid())
+        SKIP("no usable OpenGL context in this environment");
+    if (!env.canLoseDevice())
+        SKIP("this platform keeps the context usable without its surface");
+
+    auto* rhi = env.rhi.get();
+    auto const target = makeTextureTarget(rhi, QSize(LossTileExtent, LossTileExtent));
+    if (!target.valid())
+        SKIP("could not create a texture render target");
+
+    auto const extent = ImageSize { Width(LossTileExtent), Height(LossTileExtent) };
+    auto renderer = RhiRenderer(extent, extent);
+    renderer.initialize();
+    renderer.createPipelines(rhi, target.rpDesc.get());
+    REQUIRE(renderer.pipelinesReady());
+
+    auto constexpr Red = RGBAColor { 0xFF, 0x00, 0x00, 0xFF };
+    auto constexpr Transparent = RGBAColor { 0x00, 0x00, 0x00, 0x00 };
+    auto const drawRectangle = [&] {
+        renderer.renderRectangle(0, 0, extent.width, extent.height, Red);
+        renderer.execute(std::chrono::steady_clock::now());
+    };
+
+    auto const refused = firstPixelOfFrame(rhi, target, renderer, [&] {
+        drawRectangle();
+        CHECK(env.loseDevice());
+        renderer.flushFrame();
+        CHECK(env.restoreDevice());
+    });
+    CHECK(refused == Transparent);
+
+    auto const next = firstPixelOfFrame(rhi, target, renderer, [&] {
+        drawRectangle();
+        renderer.flushFrame();
+    });
+    CHECK(next == Red);
+}
+
+TEST_CASE("RHI renderer: glyphs queued while the atlas is refused appear once it can be created",
+          "[screenshot][rhi][deviceloss]")
+{
+    // The rasterizer uploads a tile once and then only refers to it, so an upload dropped together with a
+    // refused atlas texture left that glyph missing until the font or the size changed.
+    auto env = makeOffscreenGlRhi();
+    if (!env.valid())
+        SKIP("no usable OpenGL context in this environment");
+    if (!env.canLoseDevice())
+        SKIP("this platform keeps the context usable without its surface");
+
+    auto* rhi = env.rhi.get();
+    auto const target = makeTextureTarget(rhi, QSize(LossTileExtent, LossTileExtent));
+    if (!target.valid())
+        SKIP("could not create a texture render target");
+
+    auto const extent = ImageSize { Width(LossTileExtent), Height(LossTileExtent) };
+    auto renderer = RhiRenderer(extent, extent);
+    renderer.initialize();
+
+    auto constexpr Red = RGBAColor { 0xFF, 0x00, 0x00, 0xFF };
+    auto constexpr Blue = RGBAColor { 0x00, 0x00, 0xFF, 0xFF };
+
+    // What the image selector makes of a tile is the shader's business: compare with an undisturbed renderer.
+    auto const undisturbed = [&](RGBAColor color) {
+        auto reference = RhiRenderer(extent, extent);
+        reference.initialize();
+        reference.createPipelines(rhi, target.rpDesc.get());
+        return firstPixelOfFrame(rhi, target, reference, [&] {
+            reference.configureAtlas(testAtlas(LossTileExtent));
+            reference.uploadTile(solidTile(color));
+            renderFirstSlot(reference, LossTileExtent);
+            reference.execute(std::chrono::steady_clock::now());
+            reference.flushFrame();
+        });
+    };
+    auto const expected = undisturbed(Blue);
+    REQUIRE(expected.has_value());
+    REQUIRE(expected != undisturbed(Red));
+
+    SECTION("the texture is refused with the pipelines in place")
+    {
+        renderer.createPipelines(rhi, target.rpDesc.get());
+        REQUIRE(renderer.pipelinesReady());
+        std::ignore = firstPixelOfFrame(rhi, target, renderer, [&] {
+            CHECK(env.loseDevice());
+            renderer.configureAtlas(testAtlas(LossTileExtent));
+            renderer.uploadTile(solidTile(Red));
+            renderer.execute(std::chrono::steady_clock::now());
+            // The rasterizer gave the slot to another glyph in the meantime: the newer upload counts.
+            renderer.uploadTile(solidTile(Blue));
+            renderer.execute(std::chrono::steady_clock::now());
+            renderer.flushFrame();
+            CHECK(env.restoreDevice());
+        });
+    }
+
+    SECTION("the pipelines are refused as well")
+    {
+        CHECK(env.loseDevice());
+        renderer.configureAtlas(testAtlas(LossTileExtent));
+        renderer.uploadTile(solidTile(Red));
+        renderer.uploadTile(solidTile(Blue));
+        auto constexpr ImageId = vtrasterizer::atlas::ImageTextureId { 7 };
+        renderer.imageScheduler().createImageTexture({ .id = ImageId,
+                                                       .size = extent,
+                                                       .format = vtrasterizer::atlas::Format::RGBA,
+                                                       .data = {},
+                                                       .owner = {} });
+        renderer.createPipelines(rhi, target.rpDesc.get());
+        renderer.execute(std::chrono::steady_clock::now());
+        CHECK(env.restoreDevice());
+        // An image is not kept: the rasterizer is told to send it again.
+        CHECK(renderer.takeFailedImageTextures() == std::vector { ImageId });
+        renderer.createPipelines(rhi, target.rpDesc.get());
+    }
+
+    // The next frame only refers to the tile, as the rasterizer does.
+    auto const next = firstPixelOfFrame(rhi, target, renderer, [&] {
+        renderFirstSlot(renderer, LossTileExtent);
+        renderer.execute(std::chrono::steady_clock::now());
+        renderer.flushFrame();
+    });
+    CHECK(next == expected);
 }
 
 // {{{ #2040: a split pane at a fractional device origin must not resample its glyph tiles
@@ -368,8 +619,6 @@ std::vector<uint8_t> renderTileScaled(QRhi* rhi,
 {
     using namespace vtrasterizer;
 
-    constexpr int AtlasExtent = 16; // power of two: executeConfigureAtlas requires it
-
     auto renderer = RhiRenderer(ImageSize { Width(targetWidth), Height(targetHeight) },
                                 ImageSize { Width(TileExtent), Height(TileExtent) });
     renderer.initialize();
@@ -405,32 +654,9 @@ std::vector<uint8_t> renderTileScaled(QRhi* rhi,
         return {};
 
     renderer.beginFrame(rhi, cb, target.renderTarget.get());
-    renderer.configureAtlas(atlas::ConfigureAtlas {
-        .size = ImageSize { Width(AtlasExtent), Height(AtlasExtent) },
-        .properties =
-            atlas::AtlasProperties { .format = atlas::Format::RGBA,
-                                     .tileSize = ImageSize { Width(TileExtent), Height(TileExtent) },
-                                     .hashCount = crispy::StrongHashtableSize { 4 },
-                                     .tileCount = crispy::LRUCapacity { 4 },
-                                     .directMappingCount = 0 } });
-    renderer.uploadTile(atlas::UploadTile {
-        .location = atlas::TileLocation { atlas::TileLocation::X { 0 }, atlas::TileLocation::Y { 0 } },
-        .bitmapSize = ImageSize { Width(TileExtent), Height(TileExtent) },
-        .bitmapFormat = atlas::Format::RGBA,
-        .bitmap = std::move(bitmap),
-        .rowAlignment = 1 });
-    renderer.renderTile(atlas::RenderTile {
-        .x = atlas::RenderTile::X { 0 }, // item-local: the pane's own left edge
-        .y = atlas::RenderTile::Y { 0 },
-        .bitmapSize = ImageSize { Width(TileExtent), Height(TileExtent) },
-        .targetSize = ImageSize { Width(TileExtent), Height(TileExtent) },
-        .color = { 1.0f, 1.0f, 1.0f, 1.0f },
-        .tileLocation = atlas::TileLocation { atlas::TileLocation::X { 0 }, atlas::TileLocation::Y { 0 } },
-        .normalizedLocation = atlas::NormalizedTileLocation { .x = 0.0f,
-                                                              .y = 0.0f,
-                                                              .width = float(TileExtent) / AtlasExtent,
-                                                              .height = float(TileExtent) / AtlasExtent },
-        .fragmentShaderSelector = FRAGMENT_SELECTOR_IMAGE_BGRA });
+    renderer.configureAtlas(testAtlas(TileExtent));
+    renderer.uploadTile(firstSlotUpload(TileExtent, std::move(bitmap)));
+    renderFirstSlot(renderer, TileExtent);
     renderer.execute(std::chrono::steady_clock::now());
     renderer.flushFrame();
 

@@ -774,7 +774,13 @@ void RhiRenderer::execute(std::chrono::steady_clock::time_point now)
     if (_rhi == nullptr || _commandBuffer == nullptr || _frameRenderTarget == nullptr || !pipelinesReady())
     {
         _rectBuffer.clear();
-        _scheduledExecutions.clear();
+        dropOverwrittenUploads();
+        // Of the images, the rasterizer hears which ones it must send again.
+        for (auto const& create: _scheduledExecutions.imageCreates)
+            _failedImageTextures.push_back(create.id);
+        for (auto const& destroy: _scheduledExecutions.imageDestroys)
+            _imageTextures.erase(destroy.id.value);
+        _scheduledExecutions.clearFrame();
         return;
     }
 
@@ -783,14 +789,7 @@ void RhiRenderer::execute(std::chrono::steady_clock::time_point now)
         _frameUpdates = _rhi->nextResourceUpdateBatch();
 
     // (Re)configure / upload the glyph atlas before any text pass references it.
-    if (_scheduledExecutions.configureAtlas)
-        executeConfigureAtlas(*_scheduledExecutions.configureAtlas);
-
-    // Tiles are laid out for _atlasTextureSize; a texture of another size (its replacement could not be
-    // created) has no room where they go.
-    if (_atlasCreatedSize == _atlasTextureSize)
-        for (auto const& tile: _scheduledExecutions.uploadTiles)
-            executeUploadTile(*_frameUpdates, tile);
+    executeAtlasWork(*_frameUpdates);
 
     for (auto& create: _scheduledExecutions.imageCreates)
         executeCreateImageTexture(*_frameUpdates, create);
@@ -815,7 +814,40 @@ void RhiRenderer::execute(std::chrono::steady_clock::time_point now)
     // phase, which has no color pixels to capture yet.
 
     _rectBuffer.clear();
-    _scheduledExecutions.clear();
+    _scheduledExecutions.clearFrame();
+}
+
+void RhiRenderer::executeAtlasWork(QRhiResourceUpdateBatch& updates)
+{
+    if (_scheduledExecutions.configureAtlas)
+        executeConfigureAtlas(*_scheduledExecutions.configureAtlas);
+
+    // Tiles are laid out for _atlasTextureSize; a texture of another size (its replacement could not be
+    // created) has no room where they go.
+    if (_atlasCreatedSize != _atlasTextureSize)
+    {
+        dropOverwrittenUploads();
+        return;
+    }
+
+    for (auto const& tile: _scheduledExecutions.uploadTiles)
+        executeUploadTile(updates, tile);
+
+    _scheduledExecutions.configureAtlas.reset();
+    _scheduledExecutions.uploadTiles.clear();
+}
+
+void RhiRenderer::dropOverwrittenUploads()
+{
+    auto& tiles = _scheduledExecutions.uploadTiles;
+    auto const key = [](atlas::UploadTile const& tile) {
+        return std::pair { tile.location.y.value, tile.location.x.value };
+    };
+    // Newest first and stable, so that the upload unique() keeps for a tile is the last one queued.
+    std::ranges::reverse(tiles);
+    std::ranges::stable_sort(tiles, {}, key);
+    auto const overwritten = std::ranges::unique(tiles, {}, key);
+    tiles.erase(overwritten.begin(), overwritten.end());
 }
 
 void RhiRenderer::uploadRectUniforms(QRhiResourceUpdateBatch& updates,
@@ -1283,9 +1315,15 @@ void RhiRenderer::executeConfigureAtlas(atlas::ConfigureAtlas const& param)
     // screenshot samples the freed old atlas texture (use-after-free).
     if (!_atlasTexture || _atlasCreatedSize != param.size)
     {
+        if (_atlasRefusedSize == param.size)
+            return; // execute() runs several times a frame; asking the GPU once is enough
         createAtlasTexture(_rhi, param.size);
         if (_atlasCreatedSize != param.size)
-            return; // refused: the bindings still name the texture that stayed
+        {
+            // Refused: the bindings still name the texture that stayed.
+            _atlasRefusedSize = param.size;
+            return;
+        }
         // Rebind EVERY atlas-sampling pipeline so none is left holding a reference to the freed texture.
         // Each rebinds against its OWN uniform buffer (the screenshot pipeline owns one so its offscreen
         // pass can use an item-local transform). Listed here as the single place that enumerates the

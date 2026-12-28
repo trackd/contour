@@ -124,6 +124,7 @@ class RhiRenderer final:
         _frameTextVertices.clear();
         _frameDrawItems.clear();
         _frameUpdates = nullptr;
+        _atlasRefusedSize = {};
 
         // Start the frame with no transient inner scissor, so a clip left over from a previous frame's
         // smooth-scroll pass cannot leak into this frame's draw items.
@@ -520,10 +521,10 @@ class RhiRenderer final:
         std::vector<ImageQuadBatch> imageQuadsBelowText {};
         std::vector<ImageQuadBatch> imageQuadsAboveText {};
 
-        void clear()
+        /// Drops everything but the atlas work, whose tiles are sent once: whatever the GPU has not taken
+        /// yet is owed to the next frame.
+        void clearFrame()
         {
-            configureAtlas.reset();
-            uploadTiles.clear();
             renderBatch.clear();
             imageCreates.clear();
             imageDestroys.clear();
@@ -531,6 +532,14 @@ class RhiRenderer final:
             imageQuadsAboveText.clear();
         }
     };
+
+    /// Applies the queued atlas work to the GPU, or keeps it for the next frame if the GPU refuses the atlas.
+    /// @param updates The frame's resource updates.
+    void executeAtlasWork(QRhiResourceUpdateBatch& updates);
+
+    /// Keeps only the newest queued upload of each tile, so that what waits for an unavailable atlas is
+    /// bounded by the atlas' own size.
+    void dropOverwrittenUploads();
 
     Scheduler _scheduledExecutions;
     // }}}
@@ -668,6 +677,9 @@ class RhiRenderer final:
     // executeConfigureAtlas() whether the GPU texture must be recreated. This tracks the real GPU extent so
     // a repeated ConfigureAtlas of the same size reuses the existing texture instead of recreating it.
     ImageSize _atlasCreatedSize {};
+
+    // The atlas size the GPU refused in this frame, zero if none; beginFrame() resets it, to try again.
+    ImageSize _atlasRefusedSize {};
 
     vtrasterizer::atlas::AtlasProperties _atlasProperties {};
     // }}}
