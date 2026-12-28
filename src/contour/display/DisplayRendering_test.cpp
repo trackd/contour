@@ -3108,6 +3108,36 @@ TEST_CASE("display: a font change approved across a render-target teardown still
     CHECK(h.display->hasRenderTarget());
 }
 
+TEST_CASE("display: releasing resources under live frames frees the render target once and recovers",
+          "[display][teardown]")
+{
+    // The GUI thread's releaseResources() and the render thread's own teardown (a lost GPU, an invalidated
+    // scene graph) can meet, each finding the target still there. Only one may free it, and a frame that is
+    // using it must be over first. Like the case below, this reproduces the shape, not an interleaving.
+    REQUIRE_DISPLAY_OR_SKIP();
+    DisplayHarness const h;
+    h.pump();
+    REQUIRE(h.display->hasRenderTarget());
+
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 10))
+    {
+        h.pty->feed("frame\r\n"sv);
+        h.display->update();
+        QTest::qWait(5);
+
+        h.window->scheduleRenderJob(
+            QRunnable::create([display = h.display.get()] { display->releaseRenderResources(); }),
+            QQuickWindow::NoStage);
+        h.window->releaseResources(); // reaches every item's releaseResources()
+    }
+
+    CHECK(QTest::qWaitFor([&] {
+        h.pump();
+        return h.display->hasRenderTarget();
+    }));
+    CHECK_FALSE(h.pump().isNull());
+}
+
 TEST_CASE("display: rebinding the session under live frames does not tear a frame apart",
           "[display][session][teardown]")
 {

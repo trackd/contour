@@ -512,7 +512,7 @@ void TerminalDisplay::releaseSession()
 
 void TerminalDisplay::applyDisplaySizeToGrid()
 {
-    if (!_session || !_renderTarget)
+    if (!_session || !hasRenderTarget())
         return;
 
     if (width() == 0.0 || height() == 0.0)
@@ -613,18 +613,30 @@ void TerminalDisplay::releaseResources()
     // (the scene-graph node's releaseResources() destroys it on the render thread), in which case there
     // is nothing to schedule.
     // window() can already be null if the item was detached from the scene before releaseResources() runs;
-    // scheduling a render job then would dereference null. The CleanupJob takes ownership of _renderTarget
-    // and deletes it on the render thread, so only null the pointer once the job has taken it. Without a
-    // window we must NOT null _renderTarget here — otherwise the deferred destroyRenderer() (via the
-    // scene-graph node's releaseResources()/cleanup(), which runs on the render thread) would see nullptr and
-    // the renderer would leak. Leaving it set lets that path delete it.
-    if (_renderTarget && window())
-    {
-        // Hand ownership of the renderer to the render-thread job (which frees it where its GPU
-        // resources live); std::move leaves _renderTarget null.
-        window()->scheduleRenderJob(new CleanupJob(std::move(_renderTarget)),
+    // scheduling a render job then would dereference null. Without a window we must NOT take the target
+    // here: leaving it set lets the deferred destroyRenderer() (via the scene-graph node's
+    // releaseResources()/cleanup(), which runs on the render thread) free it where its GPU resources live.
+    if (window() == nullptr)
+        return;
+    if (auto target = takeRenderTarget())
+        window()->scheduleRenderJob(new CleanupJob(std::move(target)),
                                     QQuickWindow::BeforeSynchronizingStage);
-    }
+}
+
+std::unique_ptr<RhiRenderer> TerminalDisplay::takeRenderTarget()
+{
+    if (!_renderer)
+        return nullptr; // no target without one: createRenderer() requires it
+
+    auto const frameGuard = _renderer->lockForFrame();
+
+    // The long-lived vtrasterizer::Renderer survives this target: sever its references FIRST, or the
+    // next createRenderer() setup pass (staged reconfig before the new target is installed) reads the
+    // freed target on the render thread. The scene graph destroys/re-creates its context routinely —
+    // grabbing an unexposed window, GPU loss, invalidation — so this cycle is a normal code path.
+    _renderer->detachRenderTarget();
+    _hasRenderTarget = false;
+    return std::move(_renderTarget);
 }
 
 void TerminalDisplay::cleanup()
@@ -729,7 +741,7 @@ void TerminalDisplay::applyFontDPI()
     // than rebuilding the request from the live descriptions.
     _renderer->setFontDPI(newFontDPI);
 
-    if (!_renderTarget)
+    if (!hasRenderTarget())
     {
         // During createRenderer() the render target does not exist yet; the staged change is
         // materialized explicitly there via applyStagedReconfigDuringSetup(). With no render target
@@ -1006,6 +1018,7 @@ void TerminalDisplay::createRenderer()
 
     _renderTarget = std::make_unique<RhiRenderer>(precalculatedTargetSize, textureTileSize);
     _renderer->setRenderTarget(*_renderTarget);
+    _hasRenderTarget = true;
 
     // The terminal no longer paints from the window's beforeRendering/afterRendering signals (which fired
     // after the whole QML scene was composited and let the terminal overpaint popups). Rendering is now
@@ -1066,7 +1079,7 @@ void TerminalDisplay::prepareFrameRhi(QRhi* rhi,
     // is a window where _renderTarget is still set but _session is already null. paint() (below) dereferences
     // the session via terminal()/_session->terminal(), which is assert-only (a no-op under NDEBUG) — so guard
     // _session here to avoid a null deref in release builds.
-    if (!_renderTarget || !_session || rhi == nullptr || cb == nullptr || rt == nullptr || rpDesc == nullptr)
+    if (!_session || rhi == nullptr || cb == nullptr || rt == nullptr || rpDesc == nullptr)
         return;
 
     // Serialize this whole staging phase against a GUI-thread reconfiguration. paint() -> render() takes
@@ -1076,15 +1089,13 @@ void TerminalDisplay::prepareFrameRhi(QRhi* rhi,
     // GUI-thread atlas rebuild slipped into createPipelines()' multi-millisecond texture allocation.
     auto const frameGuard = _renderer->lockForFrame();
 
-    // Snapshot the render target into a local for the rest of this frame. prepare() runs on the render
-    // thread with the GUI thread UNBLOCKED, and releaseResources() nulls the _renderTarget member with a
-    // std::move() on the GUI thread (handing ownership to a BeforeSynchronizingStage CleanupJob). Reading
-    // the member on each line below is therefore a TOCTOU: it passes the guard above, then the GUI thread
-    // moves-out the member mid-frame, and the next member access is a call on a null RhiRenderer (observed
-    // as a SEGV in flushFrame() on fast-exiting sessions). The CleanupJob that actually deletes the object
-    // runs at BeforeSynchronizingStage on THIS render thread, so it cannot overlap this render-phase call —
-    // only the member null-out can, and the local pins a stable pointer for the whole frame.
+    // Read the render target only under the frame guard. prepare() runs on the render thread with the GUI
+    // thread UNBLOCKED, where releaseResources() may take the target (observed as a SEGV in flushFrame() on
+    // fast-exiting sessions). takeRenderTarget() waits for this same guard, so the target is either gone by
+    // now or stays for the whole of prepare().
     auto* const renderTarget = _renderTarget.get();
+    if (renderTarget == nullptr)
+        return;
 
     // Lazily flag the renderer as initialized on the first prepare (sets host image-row alignment); the
     // actual RHI resources are built by createPipelines() below. This formerly lived in the renderFrame
@@ -1121,8 +1132,7 @@ void TerminalDisplay::prepareFrameRhi(QRhi* rhi,
 
     // Run the terminal render (which calls the renderer's execute() one or more times to accumulate this
     // frame's geometry), then flush the accumulated vertex/atlas uploads onto the command buffer before the
-    // scene graph begins the render pass. Use the pinned local for flushFrame() for the same reason as
-    // above (paint() re-guards _renderTarget/_session internally and no-ops if either was torn down).
+    // scene graph begins the render pass.
     paint();
     renderTarget->flushFrame();
 
@@ -1130,7 +1140,6 @@ void TerminalDisplay::prepareFrameRhi(QRhi* rhi,
     // capture is pending, replay this frame's staged draws into the offscreen screenshot texture and schedule
     // its readback. Both happen here in prepare(), before the scene graph begins its render pass — the only
     // point at which a fresh beginPass/endPass into the offscreen target is legal (passes cannot nest).
-    // Uses the pinned local for the same GUI-thread-null-out reason as above.
     renderTarget->deliverScreenshot();
     if (renderTarget->screenshotRequested())
         renderTarget->recordScreenshotPass(rhi, cb);
@@ -1139,19 +1148,17 @@ void TerminalDisplay::prepareFrameRhi(QRhi* rhi,
 void TerminalDisplay::recordFrameRhi(QSGRenderNode::RenderState const* state)
 {
     ZoneScoped;
-    if (!_renderTarget)
+    if (!_renderer)
         return;
 
     // Same frame guard as prepareFrameRhi(): recordDraws() replays the staged batch and reads the atlas
     // size for the text uniforms, so a GUI-thread reconfiguration must not land in the middle of it.
     auto const frameGuard = _renderer->lockForFrame();
 
-    // Pin the render target for this frame: like prepareFrameRhi(), this runs on the render thread with the
-    // GUI thread unblocked, so releaseResources() can std::move the _renderTarget member to null between the
-    // guard above and the member accesses below (a TOCTOU null call). The object itself is only deleted by a
-    // BeforeSynchronizingStage job on this same render thread, so it cannot vanish mid-call — only the member
-    // null-out races us, and the local pins a stable pointer.
+    // Read under the guard, as in prepareFrameRhi(). The GUI thread may have taken the target since then.
     auto* const renderTarget = _renderTarget.get();
+    if (renderTarget == nullptr)
+        return;
 
     // Install Qt's node clip for this frame (only available now, from the RenderState). recordDraws()
     // intersects it with each pass's transient inner scissor (smooth scroll / cursor) captured during
@@ -1358,17 +1365,10 @@ void TerminalDisplay::releaseRenderResources()
 void TerminalDisplay::destroyRenderer()
 {
     // Single, idempotent renderer teardown shared by all entry points (the scene-graph node's
-    // releaseResources, sceneGraphInvalidated → cleanup). delete of nullptr is a no-op, so calling this
-    // more than once across those paths frees the renderer exactly once. Must run on the render thread
-    // (the RHI resources it owns are released there).
-    //
-    // The long-lived vtrasterizer::Renderer survives this target: sever its references FIRST, or the
-    // next createRenderer() setup pass (staged reconfig before the new target is installed) reads the
-    // freed target on the render thread. The scene graph destroys/re-creates its context routinely —
-    // grabbing an unexposed window, GPU loss, invalidation — so this cycle is a normal code path.
-    if (_renderer)
-        _renderer->detachRenderTarget();
-    _renderTarget.reset();
+    // releaseResources, sceneGraphInvalidated → cleanup). Whoever takes the target frees it, so calling
+    // this more than once across those paths, or while the GUI thread is in releaseResources(), frees the
+    // renderer exactly once. Must run on the render thread (the RHI resources it owns are released there).
+    takeRenderTarget().reset();
 }
 // }}}
 

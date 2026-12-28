@@ -128,7 +128,7 @@ class TerminalDisplay: public QQuickItem, public session::DisplaySurface
     /// after a scene-graph invalidation (destroyRenderer) — posted GUI callbacks that reach
     /// render-target-dependent methods (e.g. setFonts) must re-check this at dispatch time, the same
     /// way they re-check window().
-    [[nodiscard]] bool hasRenderTarget() const noexcept final { return _renderTarget != nullptr; }
+    [[nodiscard]] bool hasRenderTarget() const noexcept final { return _hasRenderTarget; }
 
     /// @return The cursor column of the frame prepareFrameRhi() drew last. Safe to read from any thread,
     ///         and for as long as it is held, the display's own lifetime notwithstanding; what the latency
@@ -445,8 +445,8 @@ class TerminalDisplay: public QQuickItem, public session::DisplaySurface
     /// only — never per frame.
     ///
     /// For members whose object we do not own the lifetime of (@ref _session). Where destruction is
-    /// itself deferred to a render-thread job (@ref _renderTarget), pin the pointer instead;
-    /// @see prepareFrameRhi.
+    /// itself deferred to a render-thread job (@ref _renderTarget), the renderer's frame lock is enough;
+    /// @see takeRenderTarget.
     ///
     /// Do NOT add a hasRenderTarget()/hasSession() early-out: the GUI thread can null the member *after*
     /// a frame passed that same check, so the null says nothing about whether a frame is running. That
@@ -498,6 +498,12 @@ class TerminalDisplay: public QQuickItem, public session::DisplaySurface
     /// scene-graph node's releaseResources, sceneGraphInvalidated → cleanup). Must run on the render
     /// thread with the GL context current.
     void destroyRenderer();
+
+    /// Takes the render target from this display, waiting for a frame that is using it. The GUI thread
+    /// (releaseResources()) and the render thread (destroyRenderer()) can both be tearing it down; only one
+    /// of them gets it.
+    /// @return The target, for the caller to free on the render thread; null if there is none any more.
+    [[nodiscard]] std::unique_ptr<RhiRenderer> takeRenderTarget();
     [[nodiscard]] QMatrix4x4 createModelMatrix() const;
     void configureScreenHooks();
     [[nodiscard]] float uptime() const noexcept;
@@ -595,7 +601,10 @@ class TerminalDisplay: public QQuickItem, public session::DisplaySurface
     bool _renderingPressure = false;
     /// The RHI render target. Owned here; released on the render thread (its GPU resources must be)
     /// via destroyRenderer() / CleanupJob, or by ~TerminalDisplay's RAII on a bare-window teardown.
+    /// Set only while the scene graph synchronizes (GUI thread blocked), taken only by takeRenderTarget().
     std::unique_ptr<display::RhiRenderer> _renderTarget;
+    /// Whether @ref _renderTarget is set, for the GUI thread to ask without waiting for a frame to end.
+    std::atomic<bool> _hasRenderTarget = false;
     /// Shared liveness cell handed to every TerminalRenderNode (see DisplayLiveness): the node's
     /// render-phase callbacks load the display from it, and ~TerminalDisplay publishes null + fences
     /// the render thread, making GUI-thread destruction safe against an in-flight frame.
