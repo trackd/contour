@@ -63,7 +63,9 @@ TEST_CASE("createdOrNull releases a resource the device refused", "[rhi]")
     auto resource = std::unique_ptr<FakeResource, CountingDeleter>(
         std::make_unique<FakeResource>(Device::Lost).release(), CountingDeleter { &deletions });
 
-    CHECK(createdOrNull(std::move(resource)) == nullptr);
+    auto const created = createdOrNull(std::move(resource));
+
+    CHECK(created == nullptr);
     CHECK(deletions == 1);
 }
 
