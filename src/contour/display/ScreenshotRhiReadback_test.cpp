@@ -290,6 +290,42 @@ TEST_CASE("RHI readback: a captured screenshot is delivered top-left origin, not
     CHECK(pixelAt(image, W, W - 1, H - 1) == Transparent); // bottom-right: outside the band
 }
 
+TEST_CASE("RHI renderer: resources a lost device refuses leave the renderer unready, not half-built",
+          "[screenshot][rhi][deviceloss]")
+{
+    // The GPU can go away while the window is minimized (a driver reset or update, sleep and resume), and Qt
+    // learns of it only when it presents. Until then every QRhi create() fails, and the renderer used to keep
+    // the failed objects and call itself ready; on Direct3D 11 the next write to such a buffer went through a
+    // null pointer. An OpenGL context whose surface is gone refuses resources in the same way.
+    auto env = makeOffscreenGlRhi();
+    if (!env.valid())
+        SKIP("no usable OpenGL context in this environment");
+
+    auto* rhi = env.rhi.get();
+    constexpr int W = 16;
+    constexpr int H = 8;
+    auto const target = makeTextureTarget(rhi, QSize(W, H));
+    if (!target.valid())
+        SKIP("could not create a texture render target");
+
+    auto renderer = RhiRenderer(ImageSize { Width(W), Height(H) }, ImageSize { Width(4), Height(4) });
+    renderer.initialize();
+
+    env.context->doneCurrent();
+    env.surface->destroy();
+    if (rhi->makeThreadLocalNativeContextCurrent())
+        SKIP("this platform keeps the context usable without its surface");
+
+    renderer.createPipelines(rhi, target.rpDesc.get());
+    CHECK_FALSE(renderer.pipelinesReady());
+
+    // The device is back: the very same renderer builds what it was refused.
+    env.surface->create();
+    REQUIRE(rhi->makeThreadLocalNativeContextCurrent());
+    renderer.createPipelines(rhi, target.rpDesc.get());
+    CHECK(renderer.pipelinesReady());
+}
+
 // {{{ #2040: a split pane at a fractional device origin must not resample its glyph tiles
 namespace
 {

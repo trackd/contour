@@ -223,6 +223,10 @@ void Renderer::setRenderTarget(RenderTarget& renderTarget)
 
 void Renderer::detachRenderTarget() noexcept
 {
+    // A GPU loss reported by the present tears the target down on the render thread with the GUI thread
+    // running, where a font or DPI change may be rebuilding the atlas on this very target.
+    auto const applyGuard = std::scoped_lock { _applyMutex };
+
     _renderTarget = nullptr;
     // The atlas references the dead target's texture scheduler; drop it with the target. The next
     // setRenderTarget() rebuilds it (configureTextureAtlas) and re-points every renderable.

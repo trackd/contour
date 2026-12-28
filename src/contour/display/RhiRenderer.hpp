@@ -341,7 +341,14 @@ class RhiRenderer final:
     /// @param rhi The scene graph's RHI instance.
     void createImageSampler(QRhi* rhi);
 
-    /// Creates (or re-creates) the glyph atlas texture and its sampler for the given size.
+    /// @p pipeline's vertex buffer, replaced by a larger one if it does not hold @p bytes.
+    /// @param pipeline The pass whose geometry is about to be uploaded.
+    /// @param bytes    Size of that geometry.
+    /// @return The buffer, or nullptr if the device refused it; the pass then has nothing to draw.
+    [[nodiscard]] QRhiBuffer* vertexBufferFor(RhiPipeline& pipeline, quint32 bytes);
+
+    /// Creates (or re-creates) the glyph atlas texture and its sampler for the given size. A texture that
+    /// cannot be created leaves the one there was, and _atlasCreatedSize, unchanged.
     /// @param rhi  The scene graph's RHI instance.
     /// @param size The atlas texture size in pixels (power of two).
     void createAtlasTexture(QRhi* rhi, ImageSize size);

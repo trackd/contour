@@ -2,6 +2,7 @@
 #include <contour/display/ImagePremultiply.hpp>
 #include <contour/display/Logging.hpp>
 #include <contour/display/RhiRenderer.hpp>
+#include <contour/display/RhiResourceCreation.hpp>
 #include <contour/display/RhiVertexLayout.hpp>
 #include <contour/display/ScreenshotReadback.hpp>
 #include <contour/display/ShaderConfig.hpp>
@@ -240,9 +241,16 @@ void RhiRenderer::createAtlasTexture(QRhi* rhi, ImageSize size)
     // upload destination (uploadTexture) and a fragment-shader sample source, both of which a default
     // sampled texture supports. The debug-only atlas readback uses readBackTexture(), which the RHI backs
     // with a transient copy where supported.
-    _atlasTexture.reset(rhi->newTexture(QRhiTexture::RGBA8, pixelSize, 1, {}));
-    if (!_atlasTexture->create())
+    auto texture =
+        createdOrNull(QRhiResourcePtr<QRhiTexture>(rhi->newTexture(QRhiTexture::RGBA8, pixelSize, 1, {})));
+    if (texture == nullptr)
+    {
+        // Whatever texture there was stays, as the bindings name it. _atlasCreatedSize stays with it, which
+        // is what keeps execute() from uploading tiles laid out for the size that was not to be had.
         errorLog()("Failed to create RHI atlas texture of size {}.", size);
+        return;
+    }
+    _atlasTexture = std::move(texture);
 
     // Only the GPU extent is recorded here. _atlasTextureSize belongs to configureAtlas(): it is the size
     // of the atlas the RASTERIZER is filling, and writing it from this GPU-side function let a caller's
@@ -257,12 +265,13 @@ void RhiRenderer::createAtlasTexture(QRhi* rhi, ImageSize size)
     // reused across atlas resizes.
     if (!_atlasSampler)
     {
-        _atlasSampler.reset(rhi->newSampler(QRhiSampler::Nearest,
-                                            QRhiSampler::Nearest,
-                                            QRhiSampler::None,
-                                            QRhiSampler::ClampToEdge,
-                                            QRhiSampler::ClampToEdge));
-        if (!_atlasSampler->create())
+        _atlasSampler =
+            createdOrNull(QRhiResourcePtr<QRhiSampler>(rhi->newSampler(QRhiSampler::Nearest,
+                                                                       QRhiSampler::Nearest,
+                                                                       QRhiSampler::None,
+                                                                       QRhiSampler::ClampToEdge,
+                                                                       QRhiSampler::ClampToEdge)));
+        if (_atlasSampler == nullptr)
             errorLog()("Failed to create RHI atlas sampler.");
     }
 }
@@ -275,12 +284,13 @@ void RhiRenderer::createImageSampler(QRhi* rhi)
     // the rest, which is what made a downscaled picture's text look aliased.
     if (!_imageSampler)
     {
-        _imageSampler.reset(rhi->newSampler(QRhiSampler::Linear,
-                                            QRhiSampler::Linear,
-                                            QRhiSampler::Linear,
-                                            QRhiSampler::ClampToEdge,
-                                            QRhiSampler::ClampToEdge));
-        if (!_imageSampler->create())
+        _imageSampler =
+            createdOrNull(QRhiResourcePtr<QRhiSampler>(rhi->newSampler(QRhiSampler::Linear,
+                                                                       QRhiSampler::Linear,
+                                                                       QRhiSampler::Linear,
+                                                                       QRhiSampler::ClampToEdge,
+                                                                       QRhiSampler::ClampToEdge)));
+        if (_imageSampler == nullptr)
             errorLog()("Failed to create RHI image sampler.");
     }
 }
@@ -320,7 +330,8 @@ void RhiRenderer::rebindAtlasTexture(RhiPipeline& pipeline, FramePass pass, QRhi
     // keeps its srb object while binding 1 points at the new _atlasTexture.
     auto const bindings = srbBindings(pass, uniformBuffer);
     pipeline.srb->setBindings(bindings.cbegin(), bindings.cend());
-    pipeline.srb->create();
+    if (!pipeline.srb->create())
+        errorLog()("Failed to rebind the RHI atlas texture.");
 }
 
 RhiRenderer::PassDescriptor RhiRenderer::passDescriptor(FramePass pass)
@@ -365,6 +376,10 @@ void RhiRenderer::createPipeline(QRhi* rhi,
                                  RhiPipeline& out,
                                  QRhiBuffer* sharedUniformBuffer)
 {
+    // Not ready until everything below exists: a pipeline left over from the previous render-pass layout
+    // must not pass for the one that could not be built.
+    out.pipeline.reset();
+
     auto const vertexShader = loadShader(desc.vertexShaderPath);
     auto const fragmentShader = loadShader(desc.fragmentShaderPath);
     if (!vertexShader.isValid() || !fragmentShader.isValid())
@@ -387,18 +402,27 @@ void RhiRenderer::createPipeline(QRhi* rhi,
     QRhiBuffer* uniformBuffer = sharedUniformBuffer;
     if (uniformBuffer == nullptr)
     {
-        out.uniformBuffer.reset(
-            rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, desc.uniformBlockSize));
-        out.uniformBuffer->create();
+        out.uniformBuffer = createdOrNull(QRhiResourcePtr<QRhiBuffer>(
+            rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, desc.uniformBlockSize)));
+        if (out.uniformBuffer == nullptr)
+        {
+            errorLog()("Failed to create RHI {} uniform buffer.", desc.debugName);
+            return;
+        }
         uniformBuffer = out.uniformBuffer.get();
     }
 
     auto const bindings = srbBindings(desc.pass, uniformBuffer);
-    out.srb.reset(rhi->newShaderResourceBindings());
-    out.srb->setBindings(bindings.cbegin(), bindings.cend());
-    out.srb->create();
+    auto srb = QRhiResourcePtr<QRhiShaderResourceBindings>(rhi->newShaderResourceBindings());
+    srb->setBindings(bindings.cbegin(), bindings.cend());
+    out.srb = createdOrNull(std::move(srb));
+    if (out.srb == nullptr)
+    {
+        errorLog()("Failed to create RHI {} shader resource bindings.", desc.debugName);
+        return;
+    }
 
-    auto* pipeline = rhi->newGraphicsPipeline();
+    auto pipeline = QRhiResourcePtr<QRhiGraphicsPipeline>(rhi->newGraphicsPipeline());
     pipeline->setTopology(QRhiGraphicsPipeline::Triangles);
     // The scene graph renders this node within its depth-ordered pass; depth-testing must be enabled (with
     // DepthAwareRendering on the node) for the node's output to survive into the frame, but depth is not
@@ -440,10 +464,9 @@ void RhiRenderer::createPipeline(QRhi* rhi,
 
     pipeline->setShaderResourceBindings(out.srb.get());
     pipeline->setRenderPassDescriptor(rpDesc);
-    if (!pipeline->create())
+    out.pipeline = createdOrNull(std::move(pipeline));
+    if (out.pipeline == nullptr)
         errorLog()("Failed to create RHI {} graphics pipeline.", desc.debugName);
-
-    out.pipeline.reset(pipeline);
 }
 
 void RhiRenderer::createPipelines(QRhi* rhi, QRhiRenderPassDescriptor* rpDesc)
@@ -475,6 +498,11 @@ void RhiRenderer::createPipelines(QRhi* rhi, QRhiRenderPassDescriptor* rpDesc)
         createAtlasTexture(rhi, size);
     }
     createImageSampler(rhi);
+
+    // A device lost mid-frame refuses every resource until the scene graph notices, at the end of the frame.
+    // Without these no pass can be built; pipelinesReady() stays false and the next frame tries again.
+    if (_atlasTexture == nullptr || _atlasSampler == nullptr || _imageSampler == nullptr)
+        return;
 
     // The render passes, described as data (passDescriptor()), each paired with the pipeline slot it
     // populates. Adding a pass is one more row here plus its FramePass tag and record step — no new
@@ -758,8 +786,11 @@ void RhiRenderer::execute(std::chrono::steady_clock::time_point now)
     if (_scheduledExecutions.configureAtlas)
         executeConfigureAtlas(*_scheduledExecutions.configureAtlas);
 
-    for (auto const& tile: _scheduledExecutions.uploadTiles)
-        executeUploadTile(*_frameUpdates, tile);
+    // Tiles are laid out for _atlasTextureSize; a texture of another size (its replacement could not be
+    // created) has no room where they go.
+    if (_atlasCreatedSize == _atlasTextureSize)
+        for (auto const& tile: _scheduledExecutions.uploadTiles)
+            executeUploadTile(*_frameUpdates, tile);
 
     for (auto& create: _scheduledExecutions.imageCreates)
         executeCreateImageTexture(*_frameUpdates, create);
@@ -996,6 +1027,18 @@ void RhiRenderer::recordImagePass(std::vector<ImageQuadBatch> const& batches)
     }
 }
 
+QRhiBuffer* RhiRenderer::vertexBufferFor(RhiPipeline& pipeline, quint32 bytes)
+{
+    if (pipeline.vertexBuffer == nullptr || pipeline.vertexBuffer->size() < bytes)
+    {
+        pipeline.vertexBuffer = createdOrNull(QRhiResourcePtr<QRhiBuffer>(
+            _rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, bytes)));
+        if (pipeline.vertexBuffer == nullptr)
+            errorLog()("Failed to create RHI vertex buffer of {} bytes.", bytes);
+    }
+    return pipeline.vertexBuffer.get();
+}
+
 void RhiRenderer::flushFrame()
 {
     ZoneScoped;
@@ -1016,15 +1059,11 @@ void RhiRenderer::flushFrame()
     if (!_frameRectVertices.empty())
     {
         auto const bytes = static_cast<quint32>(_frameRectVertices.size() * sizeof(float));
-        if (!_rectPipeline.vertexBuffer || _rectPipeline.vertexBuffer->size() < bytes)
+        if (auto* const vertexBuffer = vertexBufferFor(_rectPipeline, bytes))
         {
-            _rectPipeline.vertexBuffer.reset(
-                _rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, bytes));
-            _rectPipeline.vertexBuffer->create();
+            _frameUpdates->uploadStaticBuffer(vertexBuffer, 0, bytes, _frameRectVertices.data());
+            uploadRectUniforms(*_frameUpdates, *_rectPipeline.uniformBuffer, mvp, timeValue);
         }
-        _frameUpdates->uploadStaticBuffer(
-            _rectPipeline.vertexBuffer.get(), 0, bytes, _frameRectVertices.data());
-        uploadRectUniforms(*_frameUpdates, *_rectPipeline.uniformBuffer, mvp, timeValue);
     }
 
     // Text pass: upload the interleaved vertices and the uniform block (mat4 u_transform @0, float u_time
@@ -1032,15 +1071,11 @@ void RhiRenderer::flushFrame()
     if (!_frameTextVertices.empty())
     {
         auto const bytes = static_cast<quint32>(_frameTextVertices.size() * sizeof(float));
-        if (!_textPipeline.vertexBuffer || _textPipeline.vertexBuffer->size() < bytes)
+        if (auto* const vertexBuffer = vertexBufferFor(_textPipeline, bytes))
         {
-            _textPipeline.vertexBuffer.reset(
-                _rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, bytes));
-            _textPipeline.vertexBuffer->create();
+            _frameUpdates->uploadStaticBuffer(vertexBuffer, 0, bytes, _frameTextVertices.data());
+            uploadTextUniforms(*_frameUpdates, *_textPipeline.uniformBuffer, mvp, timeValue);
         }
-        _frameUpdates->uploadStaticBuffer(
-            _textPipeline.vertexBuffer.get(), 0, bytes, _frameTextVertices.data());
-        uploadTextUniforms(*_frameUpdates, *_textPipeline.uniformBuffer, mvp, timeValue);
     }
 
     // Deferred atlas readback (debug inspector): schedule the capture so it completes after this frame.
@@ -1085,6 +1120,8 @@ void RhiRenderer::replayDrawItems(QRhiCommandBuffer* cb, QSize targetPixelSize, 
         if (drawPipeline.pipeline == nullptr)
             continue; // the image pass is optional: a backend that cannot build it still draws the text
         auto const& geometry = isRect ? _rectPipeline : _textPipeline;
+        if (geometry.vertexBuffer == nullptr)
+            continue; // it could not be created, so flushFrame() uploaded no vertices
         auto const vertexStride = isRect ? RectVertexStride : TextVertexStride;
 
         // An image draw uses the text pass's vertex layout and buffer, and the image's own resource set:
@@ -1247,6 +1284,8 @@ void RhiRenderer::executeConfigureAtlas(atlas::ConfigureAtlas const& param)
     if (!_atlasTexture || _atlasCreatedSize != param.size)
     {
         createAtlasTexture(_rhi, param.size);
+        if (_atlasCreatedSize != param.size)
+            return; // refused: the bindings still name the texture that stayed
         // Rebind EVERY atlas-sampling pipeline so none is left holding a reference to the freed texture.
         // Each rebinds against its OWN uniform buffer (the screenshot pipeline owns one so its offscreen
         // pass can use an item-local transform). Listed here as the single place that enumerates the
@@ -1462,6 +1501,9 @@ bool RhiRenderer::ensureScreenshotTarget(QRhi* rhi, ImageSize size)
 
     if (!pipelinesReady())
         return false;
+
+    // Until all of it is rebuilt there is nothing to reuse, at the previous size either.
+    _screenshotSize = {};
 
     // Color target: an RGBA8 texture usable as a render target and as a readback transfer source.
     _screenshotTexture.reset(rhi->newTexture(

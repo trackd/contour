@@ -11,6 +11,7 @@ add_library(ContourTerminalDisplay STATIC
     ImageDecoding.cpp ImageDecoding.hpp
     ImagePremultiply.hpp
     RhiRenderer.cpp RhiRenderer.hpp
+    RhiResourceCreation.hpp
     ShaderConfig.cpp ShaderConfig.hpp
     TerminalDisplay.cpp TerminalDisplay.hpp
     TerminalRenderNode.cpp TerminalRenderNode.hpp

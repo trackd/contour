@@ -1147,6 +1147,7 @@ if(CONTOUR_FRONTEND_GUI)
             display/GpuInventory_test.cpp
             display/OpenGlGpuEnvironment_test.cpp
             display/ScissorRect_test.cpp
+            display/RhiResourceCreation_test.cpp
             display/RhiVertexLayout_test.cpp
             display/ScreenshotReadback_test.cpp
             display/ScreenshotRhiReadback_test.cpp

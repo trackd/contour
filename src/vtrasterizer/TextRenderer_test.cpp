@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -1445,6 +1446,37 @@ TEST_CASE("Renderer.reconfig.setup_apply_returns_consumed_font_reconfig_flag", "
                          vtrasterizer::PageMargin { .left = 1, .top = 2, .bottom = 3 },
                          vtrasterizer::GutterRailMetrics {});
     CHECK_FALSE(renderer.applyStagedReconfigDuringSetup());
+}
+
+TEST_CASE("Renderer.reconfig.detach_waits_for_a_reconfiguration_on_another_thread", "[renderer][threading]")
+{
+    // A lost GPU is torn down on the render thread while the GUI thread runs. A font or DPI change applied
+    // there rebuilds the atlas on the attached target, so the detach must wait for it: dropping both from
+    // under the rebuild is a use-after-free.
+    using namespace std::chrono_literals;
+    configureMockFont();
+    ReconfigFixture fixture;
+    auto& renderer = fixture.renderer;
+
+    auto detaching = std::atomic<bool> { false };
+    auto detached = std::atomic<bool> { false };
+
+    // Stands for the reconfiguration: applyStagedReconfigDuringSetup() holds this very lock throughout.
+    auto reconfiguration = renderer.lockForFrame();
+    auto renderThread = std::thread { [&] {
+        detaching = true;
+        detaching.notify_one();
+        renderer.detachRenderTarget();
+        detached = true;
+    } };
+    detaching.wait(false);
+    std::this_thread::sleep_for(50ms); // enough for a detach that does not wait to have finished
+    CHECK_FALSE(detached);
+
+    reconfiguration.unlock();
+    renderThread.join();
+    CHECK(detached);
+    CHECK_FALSE(renderer.hasRenderTarget());
 }
 
 TEST_CASE("Renderer.reconfig.set_font_size_folds_into_pending_set_fonts", "[renderer]")
