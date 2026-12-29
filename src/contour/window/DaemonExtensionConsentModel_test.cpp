@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <contour/config/Actions.hpp> // completes ActionsFwd.hpp's types, whose names vthost::proto shares
 #include <contour/session/Permission.hpp>
 #include <contour/session/PermissionPrompt.hpp>
 #include <contour/window/DaemonExtensionConsentModel.hpp>

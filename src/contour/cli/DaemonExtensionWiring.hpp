@@ -7,7 +7,7 @@
 /// are registered in, and the process runner that is made only once a command asks for it. Each is a value
 /// or a small object over injected inputs, so that the wiring is tested without starting a daemon.
 
-#include <contour/config/Config.hpp>
+#include <contour/config/DaemonExtensionConfig.hpp>
 
 #include <vtpty/ProcessRunner.hpp>
 

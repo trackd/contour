@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <contour/config/Config.hpp>
 #include <contour/config/ExtensionDeclarations.hpp>
 
 #include <catch2/catch_test_macros.hpp>
